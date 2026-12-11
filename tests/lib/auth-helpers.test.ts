@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { authorizeSignIn, refreshAccessToken, needsRefresh, SCOPES, tokenEndpoint, type AppToken } from '@/lib/auth-helpers';
+import { authorizeSignIn, refreshAccessToken, needsRefresh, sessionCookieName, SCOPES, tokenEndpoint, type AppToken } from '@/lib/auth-helpers';
 
 beforeEach(() => {
   process.env.ALLOWED_EMAIL = 'me@x.com';
@@ -78,5 +78,34 @@ describe('needsRefresh', () => {
   });
   it('is true when there is no access token or expiry', () => {
     expect(needsRefresh({}, () => 0)).toBe(true);
+  });
+});
+
+describe('authorizeSignIn with ALLOWED_OID', () => {
+  it('requires the matching object id when ALLOWED_OID is set', () => {
+    process.env.ALLOWED_OID = 'oid-1';
+    expect(authorizeSignIn('me@x.com', 'oid-1')).toBe(true);
+    expect(authorizeSignIn('me@x.com', 'oid-2')).toBe(false);
+    expect(authorizeSignIn('me@x.com', undefined)).toBe(false);
+    delete process.env.ALLOWED_OID;
+  });
+  it('checks the email only when ALLOWED_OID is not set', () => {
+    delete process.env.ALLOWED_OID;
+    expect(authorizeSignIn('me@x.com', 'anything')).toBe(true);
+  });
+});
+
+describe('sessionCookieName', () => {
+  it('uses the secure name when the browser sent it', () => {
+    expect(sessionCookieName('a=1; __Secure-authjs.session-token=abc')).toBe('__Secure-authjs.session-token');
+  });
+  it('handles chunked secure cookies', () => {
+    expect(sessionCookieName('__Secure-authjs.session-token.0=abc; __Secure-authjs.session-token.1=def')).toBe(
+      '__Secure-authjs.session-token',
+    );
+  });
+  it('falls back to the plain name (http / local)', () => {
+    expect(sessionCookieName('authjs.session-token=abc')).toBe('authjs.session-token');
+    expect(sessionCookieName(null)).toBe('authjs.session-token');
   });
 });

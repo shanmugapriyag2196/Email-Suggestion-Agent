@@ -21,13 +21,55 @@ const ENTITIES: Record<string, string> = {
   '&apos;': "'",
 };
 
+const MAX_HTML_CHARS = 200_000;
+export const MAX_BODY_TEXT = 20_000;
+
+/** Removes <style>/<script> blocks in linear time (an unclosed block drops the rest). */
+function stripBlocks(html: string): string {
+  const lower = html.toLowerCase();
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const style = lower.indexOf('<style', i);
+    const script = lower.indexOf('<script', i);
+    const starts = [style, script].filter((n) => n !== -1);
+    if (starts.length === 0) return out + html.slice(i);
+    const j = Math.min(...starts);
+    out += html.slice(i, j);
+    const close = lower.indexOf(j === style ? '</style' : '</script', j);
+    if (close === -1) return out;
+    const end = lower.indexOf('>', close);
+    if (end === -1) return out;
+    i = end + 1;
+  }
+}
+
+/** Removes tags in linear time (a '<' with no later '>' is kept as text). */
+function stripTags(html: string): string {
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const lt = html.indexOf('<', i);
+    if (lt === -1) return out + html.slice(i);
+    const gt = html.indexOf('>', lt);
+    if (gt === -1) return out + html.slice(i);
+    out += html.slice(i, lt);
+    i = gt + 1;
+  }
+}
+
+function codePoint(n: number): string {
+  return n > 0 && n <= 0x10ffff && !(n >= 0xd800 && n <= 0xdfff) ? String.fromCodePoint(n) : '';
+}
+
 export function htmlToText(html: string): string {
-  return html
-    .replace(/<(style|script)[\s\S]*?<\/\1>/gi, '')
-    .replace(/<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi, '\n')
-    .replace(/<[^>]+>/g, '')
+  const withBreaks = stripBlocks(html.slice(0, MAX_HTML_CHARS)).replace(
+    /<br\s*\/?>|<\/(p|div|li|tr|h[1-6])>/gi,
+    '\n',
+  );
+  return stripTags(withBreaks)
     .replace(/&(nbsp|lt|gt|quot|apos|#39);/g, (m) => ENTITIES[m] ?? m)
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#(\d{1,8});/g, (_, n) => codePoint(Number(n)))
     .replace(/&amp;/g, '&')
     .split('\n')
     .map((l) => l.replace(/[ \t]+/g, ' ').trim())
@@ -56,7 +98,7 @@ function toEmail(m: GraphMessage): Email {
     fromAddress: addr?.address ?? '',
     receivedAt: m.receivedDateTime,
     isRead: m.isRead ?? false,
-    bodyText: isHtml ? htmlToText(content) : content.trim(),
+    bodyText: (isHtml ? htmlToText(content) : content.trim()).slice(0, MAX_BODY_TEXT),
     preview: m.bodyPreview ?? '',
   };
 }

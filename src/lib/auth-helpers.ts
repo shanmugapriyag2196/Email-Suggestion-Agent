@@ -12,8 +12,22 @@ export type AppToken = {
   [key: string]: unknown;
 };
 
-export function authorizeSignIn(email?: string | null): boolean {
-  return isAllowedEmail(email);
+/**
+ * Owner check. If ALLOWED_OID (the Entra object id) is configured it must also match,
+ * because email-like claims can be edited or unverified.
+ */
+export function authorizeSignIn(email?: string | null, oid?: string | null): boolean {
+  if (!isAllowedEmail(email)) return false;
+  const requiredOid = process.env.ALLOWED_OID;
+  return !requiredOid || oid === requiredOid;
+}
+
+const SECURE_COOKIE = '__Secure-authjs.session-token';
+const PLAIN_COOKIE = 'authjs.session-token';
+
+/** Auth.js uses the secure cookie name only over https; pick whichever the browser sent. */
+export function sessionCookieName(cookieHeader: string | null | undefined): string {
+  return (cookieHeader ?? '').includes(SECURE_COOKIE) ? SECURE_COOKIE : PLAIN_COOKIE;
 }
 
 export function tokenEndpoint(issuer = process.env.AUTH_MICROSOFT_ENTRA_ID_ISSUER ?? ''): string {

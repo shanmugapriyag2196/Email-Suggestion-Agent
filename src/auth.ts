@@ -2,7 +2,7 @@ import NextAuth from 'next-auth';
 import MicrosoftEntraID from 'next-auth/providers/microsoft-entra-id';
 import { getToken } from 'next-auth/jwt';
 import { headers } from 'next/headers';
-import { SCOPES, authorizeSignIn, needsRefresh, refreshAccessToken, type AppToken } from '@/lib/auth-helpers';
+import { SCOPES, authorizeSignIn, needsRefresh, refreshAccessToken, sessionCookieName, type AppToken } from '@/lib/auth-helpers';
 
 declare module 'next-auth' {
   interface Session {
@@ -15,8 +15,8 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
   session: { strategy: 'jwt' },
   callbacks: {
     signIn({ user, profile }) {
-      const p = profile as { email?: string; preferred_username?: string } | undefined;
-      return [user?.email, p?.email, p?.preferred_username].some((e) => authorizeSignIn(e));
+      const p = profile as { email?: string; preferred_username?: string; oid?: string } | undefined;
+      return [user?.email, p?.email, p?.preferred_username].some((e) => authorizeSignIn(e, p?.oid));
     },
     async jwt({ token, account }) {
       if (account) {
@@ -43,12 +43,12 @@ export type AccessTokenResult =
 
 /** Server-only: returns a valid Microsoft access token for the signed-in owner. */
 export async function getAccessToken(): Promise<AccessTokenResult> {
-  const secure = (process.env.AUTH_URL ?? '').startsWith('https') || process.env.NODE_ENV === 'production';
-  const salt = secure ? '__Secure-authjs.session-token' : 'authjs.session-token';
+  const h = await headers();
+  const salt = sessionCookieName(h.get('cookie'));
   const decoded = (await getToken({
-    req: { headers: await headers() } as never,
+    req: { headers: h } as never,
     secret: process.env.AUTH_SECRET!,
-    secureCookie: secure,
+    secureCookie: salt.startsWith('__Secure-'),
     salt,
   })) as AppToken | null;
   if (!decoded) return { error: 'unauthenticated' };

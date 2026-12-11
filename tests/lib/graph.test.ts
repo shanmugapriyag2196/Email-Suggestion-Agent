@@ -90,3 +90,21 @@ describe('fetchEmailById', () => {
     expect(f.mock.calls[0][0]).toContain('/me/messages/a%2Fb%2Bc%3D');
   });
 });
+
+describe('htmlToText hardening', () => {
+  it('does not throw on an out-of-range numeric entity', () => {
+    expect(() => htmlToText('<p>a &#99999999; b</p>')).not.toThrow();
+    expect(htmlToText('<p>a &#99999999; b</p>')).toContain('a');
+  });
+  it('stays fast on a huge body of unclosed <style tags', () => {
+    const start = Date.now();
+    htmlToText('<style '.repeat(60_000));
+    expect(Date.now() - start).toBeLessThan(500);
+  });
+  it('caps the body text returned for an email', async () => {
+    const big = 'x'.repeat(200_000);
+    const f = vi.fn(() => okJson({ value: [msg({ body: { contentType: 'text', content: big } })] }));
+    const [e] = await fetchRecentEmails('tok', 25, f as unknown as typeof fetch);
+    expect(e.bodyText.length).toBeLessThanOrEqual(20_000);
+  });
+});
