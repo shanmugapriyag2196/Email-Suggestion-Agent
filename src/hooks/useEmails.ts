@@ -1,13 +1,24 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import type { Email } from '@/lib/types';
+import type { Email, Suggestion } from '@/lib/types';
 
 export type EmailsStatus = 'loading' | 'ok' | 'error' | 'expired';
+export type Storage = 'ok' | 'off' | 'unavailable';
 
-/** Loads the inbox and re-checks for new mail every `intervalMs` (default 60 s). */
+type EmailsResponse = {
+  emails: Email[];
+  suggestions?: Record<string, Suggestion>;
+  handled?: string[];
+  storage?: Storage;
+};
+
+/** Loads the inbox (with stored suggestions) and re-checks every `intervalMs` (default 60 s). */
 export function useEmails(intervalMs = 60_000) {
   const [emails, setEmails] = useState<Email[]>([]);
+  const [suggestions, setSuggestions] = useState<Record<string, Suggestion>>({});
+  const [handled, setHandled] = useState<string[]>([]);
+  const [storage, setStorage] = useState<Storage>('ok');
   const [status, setStatus] = useState<EmailsStatus>('loading');
 
   const refresh = useCallback(async () => {
@@ -15,8 +26,11 @@ export function useEmails(intervalMs = 60_000) {
       const res = await fetch('/api/emails', { cache: 'no-store' });
       if (res.status === 401) return setStatus('expired');
       if (!res.ok) return setStatus('error');
-      const data = (await res.json()) as { emails: Email[] };
+      const data = (await res.json()) as EmailsResponse;
       setEmails(data.emails);
+      setSuggestions(data.suggestions ?? {});
+      setHandled(data.handled ?? []);
+      setStorage(data.storage ?? 'ok');
       setStatus('ok');
     } catch {
       setStatus('error');
@@ -29,5 +43,5 @@ export function useEmails(intervalMs = 60_000) {
     return () => clearInterval(timer);
   }, [refresh, intervalMs]);
 
-  return { emails, status, refresh };
+  return { emails, suggestions, handled, storage, status, refresh };
 }

@@ -16,17 +16,23 @@ const suggestion: Suggestion = {
 
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status });
 
-function stubFetch(opts: { emails?: () => Response | Promise<Response>; suggest?: () => Response } = {}) {
-  const f = vi.fn(async (url: string) => {
-    if (url.startsWith('/api/emails')) return opts.emails ? opts.emails() : json({ emails });
-    if (url.startsWith('/api/suggest')) return opts.suggest ? opts.suggest() : json({ suggestion });
+const payload = (over: Record<string, unknown> = {}) => ({
+  emails, suggestions: {}, handled: [], storage: 'ok', ...over,
+});
+
+function stubFetch(
+  opts: { emails?: () => Response | Promise<Response>; suggest?: () => Response; handled?: () => Response } = {},
+) {
+  const f = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url.startsWith('/api/emails')) return opts.emails ? opts.emails() : json(payload());
+    if (url.startsWith('/api/suggest')) return opts.suggest ? opts.suggest() : json({ suggestion, saved: true });
+    if (url.startsWith('/api/handled')) return opts.handled ? opts.handled() : json({ ok: true });
     throw new Error(`unexpected ${url}`);
   });
   vi.stubGlobal('fetch', f);
   return f;
 }
 
-beforeEach(() => localStorage.clear());
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -40,7 +46,7 @@ describe('Dashboard', () => {
   });
 
   it('shows a friendly empty state', async () => {
-    stubFetch({ emails: () => json({ emails: [] }) });
+    stubFetch({ emails: () => json(payload({ emails: [] })) });
     render(<Dashboard userEmail="me@x.com" />);
     expect(await screen.findByText(/no emails in your inbox yet/i)).toBeInTheDocument();
   });
@@ -107,7 +113,7 @@ describe('Dashboard', () => {
   it('keeps showing emails and a notice when a refresh fails', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     let calls = 0;
-    stubFetch({ emails: () => (++calls === 1 ? json({ emails }) : json({ error: 'rate_limited' }, 429)) });
+    stubFetch({ emails: () => (++calls === 1 ? json(payload()) : json({ error: 'rate_limited' }, 429)) });
     render(<Dashboard userEmail="me@x.com" />);
     const list = await screen.findByRole('list', { name: /inbox/i });
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
@@ -125,4 +131,79 @@ describe('Dashboard', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
     expect(count()).toBe(2);
   });
+
+  const suggestCalls = (f: ReturnType<typeof stubFetch>) =>
+    f.mock.calls.filter(([u]) => String(u).startsWith('/api/suggest'));
+
+  it('shows stored suggestions without asking Claude again', async () => {
+    const f = stubFetch({
+      emails: () => json(payload({ suggestions: { m1: suggestion, m2: { ...suggestion, priority: 'Low' } } })),
+    });
+    render(<Dashboard userEmail="me@x.com" />);
+    expect(await screen.findByText('Asks to meet Friday.')).toBeInTheDocument();
+    const list = screen.getByRole('list', { name: /inbox/i });
+    expect(within(list).getByText('Low')).toBeInTheDocument();
+    expect(suggestCalls(f)).toHaveLength(0);
+  });
+
+  it('asks the server to regenerate when Regenerate is clicked', async () => {
+    const user = userEvent.setup();
+    const f = stubFetch({ emails: () => json(payload({ suggestions: { m1: suggestion, m2: suggestion } })) });
+    render(<Dashboard userEmail="me@x.com" />);
+    await user.click(await screen.findByRole('button', { name: /regenerate/i }));
+    await waitFor(() => expect(suggestCalls(f)).toHaveLength(1));
+    expect(JSON.parse(String(suggestCalls(f)[0][1]?.body))).toEqual({ id: 'm1', regenerate: true });
+  });
+
+  it('saves handled status through the server', async () => {
+    const user = userEvent.setup();
+    const f = stubFetch();
+    render(<Dashboard userEmail="me@x.com" />);
+    await user.click(await screen.findByRole('button', { name: /mark handled/i }));
+    await waitFor(() => {
+      const call = f.mock.calls.find(([u]) => String(u).startsWith('/api/handled'));
+      expect(JSON.parse(String(call?.[1]?.body))).toEqual({ id: 'm1', handled: true });
+    });
+  });
+
+  it('shows emails that the server reports as handled under Handled', async () => {
+    const user = userEvent.setup();
+    stubFetch({ emails: () => json(payload({ handled: ['m2'], suggestions: { m1: suggestion, m2: suggestion } })) });
+    render(<Dashboard userEmail="me@x.com" />);
+    await screen.findByRole('list', { name: /inbox/i });
+    await user.click(screen.getByRole('button', { name: 'Handled' }));
+    const list = screen.getByRole('list', { name: /inbox/i });
+    expect(within(list).getByText('Invoice question')).toBeInTheDocument();
+    expect(within(list).queryByText('Quarterly review')).not.toBeInTheDocument();
+  });
+
+  it('warns when Airtable is not configured', async () => {
+    stubFetch({ emails: () => json(payload({ storage: 'off' })) });
+    render(<Dashboard userEmail="me@x.com" />);
+    expect(await screen.findByText(/airtable isn.t configured/i)).toBeInTheDocument();
+  });
+
+  it('warns when Airtable is unavailable but keeps showing emails', async () => {
+    stubFetch({ emails: () => json(payload({ storage: 'unavailable' })) });
+    render(<Dashboard userEmail="me@x.com" />);
+    expect(await screen.findByText(/airtable is unavailable/i)).toBeInTheDocument();
+    expect(within(screen.getByRole('list', { name: /inbox/i })).getByText('Quarterly review')).toBeInTheDocument();
+  });
+
+  it('warns when a suggestion could not be saved', async () => {
+    stubFetch({ suggest: () => json({ suggestion, saved: false }) });
+    render(<Dashboard userEmail="me@x.com" />);
+    expect(await screen.findByText(/couldn.t be saved to airtable/i)).toBeInTheDocument();
+    expect(await screen.findByText('Asks to meet Friday.')).toBeInTheDocument();
+  });
+
+  it('keeps the email marked handled and warns when saving the flag fails', async () => {
+    const user = userEvent.setup();
+    stubFetch({ handled: () => json({ error: 'storage_unavailable' }, 503) });
+    render(<Dashboard userEmail="me@x.com" />);
+    await user.click(await screen.findByRole('button', { name: /mark handled/i }));
+    expect(await screen.findByText(/handled status couldn.t be saved/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /mark not handled/i })).toBeInTheDocument();
+  });
 });
+

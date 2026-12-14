@@ -2,9 +2,6 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEmails } from '@/hooks/useEmails';
-import {
-  clearCachedSuggestion, getCachedSuggestion, isHandled, setCachedSuggestion, setHandled,
-} from '@/lib/cache';
 import { applyFilter, computeStats, type Filter, type Item } from '@/lib/filters';
 import type { Suggestion } from '@/lib/types';
 import { EmailDetail } from './EmailDetail';
@@ -23,54 +20,73 @@ const SIGN_IN = '/api/auth/signin?callbackUrl=%2F';
 const PREFETCH = 3;
 
 export function Dashboard({ userEmail }: { userEmail: string }) {
-  const { emails, status } = useEmails();
+  const { emails, suggestions: stored, handled: storedHandled, storage, status } = useEmails();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
-  const [suggestions, setSuggestions] = useState<Record<string, Suggestion>>({});
-  const [handledIds, setHandledIds] = useState<Set<string>>(new Set());
+  // Local changes on top of what the server reports. A null suggestion means "cleared, regenerating".
+  const [localSuggestions, setLocalSuggestions] = useState<Record<string, Suggestion | null>>({});
+  const [handledOverride, setHandledOverride] = useState<Record<string, boolean>>({});
   const [failed, setFailed] = useState<Set<string>>(new Set());
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [authExpired, setAuthExpired] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [handledSaveFailed, setHandledSaveFailed] = useState(false);
   const inFlight = useRef<string | null>(null);
+  const forced = useRef<Set<string>>(new Set());
 
   const selected = emails.find((e) => e.id === selectedId) ?? emails[0] ?? null;
 
-  // Pull cached suggestions and handled flags for whatever emails are on screen.
+  const suggestions = useMemo(() => {
+    const merged: Record<string, Suggestion> = { ...stored };
+    for (const [id, s] of Object.entries(localSuggestions)) {
+      if (s) merged[id] = s;
+      else delete merged[id];
+    }
+    return merged;
+  }, [stored, localSuggestions]);
+
+  const handledIds = useMemo(() => {
+    const set = new Set(storedHandled);
+    for (const [id, value] of Object.entries(handledOverride)) {
+      if (value) set.add(id);
+      else set.delete(id);
+    }
+    return set;
+  }, [storedHandled, handledOverride]);
+
+  // Once the server reports the same handled state we chose locally, drop the local override.
   useEffect(() => {
-    setSuggestions((prev) => {
-      const next = { ...prev };
-      for (const e of emails) if (!next[e.id]) {
-        const c = getCachedSuggestion(e.id);
-        if (c) next[e.id] = c;
-      }
-      return next;
+    const server = new Set(storedHandled);
+    setHandledOverride((prev) => {
+      const entries = Object.entries(prev).filter(([id, v]) => server.has(id) !== v);
+      return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries);
     });
-    setHandledIds(new Set(emails.filter((e) => isHandled(e.id)).map((e) => e.id)));
-  }, [emails]);
+  }, [storedHandled]);
 
   // Generate suggestions one at a time: the selected email first, then the newest few.
   useEffect(() => {
     if (inFlight.current || authExpired) return;
     const candidates = [selected, ...emails.slice(0, PREFETCH)].filter((e): e is NonNullable<typeof e> => !!e);
-    const next = candidates.find((e) => !suggestions[e.id] && !getCachedSuggestion(e.id) && !failed.has(e.id));
+    const next = candidates.find((e) => !suggestions[e.id] && !failed.has(e.id));
     if (!next) return;
     inFlight.current = next.id;
     setLoadingId(next.id);
+    const regenerate = forced.current.delete(next.id);
     void (async () => {
       try {
         const res = await fetch('/api/suggest', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ id: next.id }),
+          body: JSON.stringify(regenerate ? { id: next.id, regenerate: true } : { id: next.id }),
         });
         if (res.status === 401) {
           setAuthExpired(true);
           return;
         }
         if (!res.ok) throw new Error(String(res.status));
-        const { suggestion } = (await res.json()) as { suggestion: Suggestion };
-        setCachedSuggestion(next.id, suggestion);
-        setSuggestions((p) => ({ ...p, [next.id]: suggestion }));
+        const data = (await res.json()) as { suggestion: Suggestion; saved?: boolean };
+        setLocalSuggestions((p) => ({ ...p, [next.id]: data.suggestion }));
+        if (data.saved === false) setSaveFailed(true);
       } catch {
         setFailed((p) => new Set(p).add(next.id));
       } finally {
@@ -89,11 +105,8 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
   const selectedItem = selected ? items.find((i) => i.email.id === selected.id) : undefined;
 
   function regenerate(id: string) {
-    clearCachedSuggestion(id);
-    setSuggestions((p) => {
-      const { [id]: _removed, ...rest } = p;
-      return rest;
-    });
+    forced.current.add(id);
+    setLocalSuggestions((p) => ({ ...p, [id]: null }));
     setFailed((p) => {
       const n = new Set(p);
       n.delete(id);
@@ -101,15 +114,19 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
     });
   }
 
-  function toggleHandled(id: string) {
+  async function toggleHandled(id: string) {
     const value = !handledIds.has(id);
-    setHandled(id, value);
-    setHandledIds((p) => {
-      const n = new Set(p);
-      if (value) n.add(id);
-      else n.delete(id);
-      return n;
-    });
+    setHandledOverride((p) => ({ ...p, [id]: value }));
+    try {
+      const res = await fetch('/api/handled', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, handled: value }),
+      });
+      if (!res.ok) setHandledSaveFailed(true);
+    } catch {
+      setHandledSaveFailed(true);
+    }
   }
 
   const expired = status === 'expired' || authExpired;
@@ -129,6 +146,14 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
           Your session has expired. <a href={SIGN_IN}>Sign in again</a>
         </div>
       )}
+      {storage === 'off' && status === 'ok' && (
+        <div className="banner">Airtable isn&apos;t configured, so suggestions are not saved.</div>
+      )}
+      {storage === 'unavailable' && (
+        <div className="banner">Airtable is unavailable, so suggestions and handled status are not being saved.</div>
+      )}
+      {saveFailed && <div className="banner">Some suggestions couldn&apos;t be saved to Airtable.</div>}
+      {handledSaveFailed && <div className="banner">Handled status couldn&apos;t be saved.</div>}
       {status === 'error' && emails.length > 0 && (
         <div className="banner">Couldn&apos;t refresh your inbox. Retrying in a minute.</div>
       )}
@@ -167,7 +192,7 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
                   handled={selectedItem.handled}
                   onRegenerate={() => regenerate(selected.id)}
                   onRetry={() => regenerate(selected.id)}
-                  onToggleHandled={() => toggleHandled(selected.id)}
+                  onToggleHandled={() => void toggleHandled(selected.id)}
                 />
               </section>
             )}
