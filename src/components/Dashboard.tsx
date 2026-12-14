@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useEmails } from '@/hooks/useEmails';
 import { applyFilter, computeStats, type Filter, type Item } from '@/lib/filters';
-import type { Suggestion } from '@/lib/types';
 import { EmailDetail } from './EmailDetail';
 import { InboxList } from './InboxList';
 import { StatsRow } from './StatsRow';
@@ -15,37 +14,17 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: 'high', label: 'High priority' },
   { id: 'handled', label: 'Handled' },
 ];
-const SIGN_IN = '/api/auth/signin?callbackUrl=%2F';
-/** Besides the selected email, suggestions are prepared for this many newest emails. */
-const PREFETCH = 3;
 
-export function Dashboard({ userEmail }: { userEmail: string }) {
-  const { emails, suggestions: stored, handled: storedHandled, storage, status } = useEmails();
+export function Dashboard() {
+  const { emails, suggestions, handled: storedHandled, storage, status } = useEmails();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
-  // Local changes on top of what the server reports. A null suggestion means "cleared, regenerating".
-  const [localSuggestions, setLocalSuggestions] = useState<Record<string, Suggestion | null>>({});
   const [handledOverride, setHandledOverride] = useState<Record<string, { value: boolean; confirmed: boolean }>>({});
-  const [failed, setFailed] = useState<Set<string>>(new Set());
-  const [loadingId, setLoadingId] = useState<string | null>(null);
-  const [authExpired, setAuthExpired] = useState(false);
-  const [saveFailed, setSaveFailed] = useState(false);
   const [handledSaveFailed, setHandledSaveFailed] = useState(false);
-  const inFlight = useRef<string | null>(null);
-  const forced = useRef<Set<string>>(new Set());
   const handledVersion = useRef<Record<string, number>>({});
   const handledChain = useRef<Map<string, Promise<void>>>(new Map());
 
   const selected = emails.find((e) => e.id === selectedId) ?? emails[0] ?? null;
-
-  const suggestions = useMemo(() => {
-    const merged: Record<string, Suggestion> = { ...stored };
-    for (const [id, s] of Object.entries(localSuggestions)) {
-      if (s) merged[id] = s;
-      else delete merged[id];
-    }
-    return merged;
-  }, [stored, localSuggestions]);
 
   const handledIds = useMemo(() => {
     const set = new Set(storedHandled);
@@ -66,39 +45,6 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
     });
   }, [storedHandled]);
 
-  // Generate suggestions one at a time: the selected email first, then the newest few.
-  useEffect(() => {
-    if (inFlight.current || authExpired) return;
-    const candidates = [selected, ...emails.slice(0, PREFETCH)].filter((e): e is NonNullable<typeof e> => !!e);
-    const next = candidates.find((e) => !suggestions[e.id] && !failed.has(e.id));
-    if (!next) return;
-    inFlight.current = next.id;
-    setLoadingId(next.id);
-    const regenerate = forced.current.delete(next.id);
-    void (async () => {
-      try {
-        const res = await fetch('/api/suggest', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(regenerate ? { id: next.id, regenerate: true } : { id: next.id }),
-        });
-        if (res.status === 401) {
-          setAuthExpired(true);
-          return;
-        }
-        if (!res.ok) throw new Error(String(res.status));
-        const data = (await res.json()) as { suggestion: Suggestion; saved?: boolean };
-        setLocalSuggestions((p) => ({ ...p, [next.id]: data.suggestion }));
-        if (data.saved === false) setSaveFailed(true);
-      } catch {
-        setFailed((p) => new Set(p).add(next.id));
-      } finally {
-        inFlight.current = null;
-        setLoadingId(null);
-      }
-    })();
-  }, [emails, selected, suggestions, failed, authExpired]);
-
   const items: Item[] = useMemo(
     () => emails.map((email) => ({ email, suggestion: suggestions[email.id] ?? null, handled: handledIds.has(email.id) })),
     [emails, suggestions, handledIds],
@@ -106,16 +52,6 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
   const visible = applyFilter(items, filter);
   const stats = computeStats(items);
   const selectedItem = selected ? items.find((i) => i.email.id === selected.id) : undefined;
-
-  function regenerate(id: string) {
-    forced.current.add(id);
-    setLocalSuggestions((p) => ({ ...p, [id]: null }));
-    setFailed((p) => {
-      const n = new Set(p);
-      n.delete(id);
-      return n;
-    });
-  }
 
   function toggleHandled(id: string) {
     const value = !handledIds.has(id);
@@ -143,30 +79,28 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
     handledChain.current.set(id, run);
   }
 
-  const expired = status === 'expired' || authExpired;
-
   return (
     <div className="app">
       <header className="topbar">
         <h1>Email Suggestions</h1>
         <div className="who">
-          <span>{userEmail}</span>
-          <a href="/api/auth/signout">Sign out</a>
+          <form action="/api/logout" method="post">
+            <button type="submit" className="link">Sign out</button>
+          </form>
         </div>
       </header>
 
-      {expired && (
+      {status === 'expired' && (
         <div className="banner error">
-          Your session has expired. <a href={SIGN_IN}>Sign in again</a>
+          Your session has expired. <a href="/login">Sign in again</a>
         </div>
       )}
       {storage === 'off' && status === 'ok' && (
-        <div className="banner">Airtable isn&apos;t configured, so suggestions are not saved.</div>
+        <div className="banner">Airtable isn&apos;t configured, so no emails can be shown.</div>
       )}
       {storage === 'unavailable' && (
-        <div className="banner">Airtable is unavailable, so suggestions and handled status are not being saved.</div>
+        <div className="banner">Airtable is unavailable. Showing the last data loaded; changes may not be saved.</div>
       )}
-      {saveFailed && <div className="banner">Some suggestions couldn&apos;t be saved to Airtable.</div>}
       {handledSaveFailed && <div className="banner">Handled status couldn&apos;t be saved.</div>}
       {status === 'error' && emails.length > 0 && (
         <div className="banner">Couldn&apos;t refresh your inbox. Retrying in a minute.</div>
@@ -176,7 +110,9 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
       {status === 'error' && emails.length === 0 && (
         <p className="state">Couldn&apos;t load your emails. Retrying in a minute.</p>
       )}
-      {status === 'ok' && emails.length === 0 && <p className="state">No emails in your inbox yet.</p>}
+      {status === 'ok' && storage === 'ok' && emails.length === 0 && (
+        <p className="state">No emails yet. New emails appear here after the next scheduled check.</p>
+      )}
 
       {emails.length > 0 && (
         <>
@@ -201,11 +137,7 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
                 <EmailDetail email={selected} />
                 <SuggestionPanel
                   suggestion={selectedItem.suggestion}
-                  loading={loadingId === selected.id}
-                  failed={failed.has(selected.id)}
                   handled={selectedItem.handled}
-                  onRegenerate={() => regenerate(selected.id)}
-                  onRetry={() => regenerate(selected.id)}
                   onToggleHandled={() => toggleHandled(selected.id)}
                 />
               </section>

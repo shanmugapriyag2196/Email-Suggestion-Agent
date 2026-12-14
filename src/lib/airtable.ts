@@ -1,5 +1,5 @@
-import { suggestionSchema } from './suggest';
-import type { Suggestion } from './types';
+import { suggestionSchema } from './schema';
+import type { Email, Suggestion } from './types';
 
 export class AirtableError extends Error {
   status: number;
@@ -12,9 +12,25 @@ export class AirtableError extends Error {
 
 export type StoredEntry = { suggestion: Suggestion | null; handled: boolean };
 
+/** What the scheduled Claude task sends for each email. */
+export type EmailRecord = {
+  id: string;
+  subject: string;
+  fromName: string;
+  fromAddress: string;
+  receivedAt: string;
+  preview: string;
+  isRead: boolean;
+  outlookLink?: string;
+  suggestion: Suggestion;
+};
+
+export type StoredEmail = { email: Email; suggestion: Suggestion | null; handled: boolean };
+
 export type Store = {
   getByMessageIds(ids: string[]): Promise<Map<string, StoredEntry>>;
-  saveSuggestion(id: string, suggestion: Suggestion): Promise<void>;
+  saveEmails(records: EmailRecord[]): Promise<void>;
+  listRecent(limit: number): Promise<StoredEmail[]>;
   setHandled(id: string, handled: boolean): Promise<void>;
 };
 
@@ -23,6 +39,7 @@ type Row = { id: string; fields: Record<string, unknown> };
 
 const ID_FIELD = 'Message ID';
 const CHUNK = 10;
+const MAX_LIST = 100;
 const MAX_PAGES = 10;
 
 const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' ').trim();
@@ -81,17 +98,66 @@ export function createStore(cfg: Config, fetchImpl: typeof fetch = fetch): Store
       await Promise.all(chunks.map((c) => lookupChunk(c, out)));
       return out;
     },
-    async saveSuggestion(id, s) {
-      await upsert({
-        [ID_FIELD]: id,
-        Summary: s.summary,
-        Priority: s.priority,
-        'Reply needed': s.replyNeeded,
-        'Suggested reply': s.suggestedReply,
-        'Key points': s.keyPoints.map(oneLine).join('\n'),
-        Risks: s.risks.map(oneLine).join('\n'),
-        'Generated at': new Date().toISOString(),
-      });
+    async saveEmails(records) {
+      for (let i = 0; i < records.length; i += CHUNK) {
+        const generatedAt = new Date().toISOString();
+        await call(base, {
+          method: 'PATCH',
+          body: JSON.stringify({
+            performUpsert: { fieldsToMergeOn: [ID_FIELD] },
+            records: records.slice(i, i + CHUNK).map((r) => ({
+              fields: {
+                [ID_FIELD]: r.id,
+                Subject: r.subject,
+                'From name': r.fromName,
+                'From address': r.fromAddress,
+                'Received at': r.receivedAt,
+                Preview: r.preview,
+                'Is read': r.isRead,
+                ...(r.outlookLink ? { 'Outlook link': r.outlookLink } : {}),
+                Summary: r.suggestion.summary,
+                Priority: r.suggestion.priority,
+                'Reply needed': r.suggestion.replyNeeded,
+                'Suggested reply': r.suggestion.suggestedReply,
+                'Key points': r.suggestion.keyPoints.map(oneLine).join('\n'),
+                Risks: r.suggestion.risks.map(oneLine).join('\n'),
+                'Generated at': generatedAt,
+              },
+            })),
+          }),
+        });
+      }
+    },
+    async listRecent(limit) {
+      const max = Math.min(Math.max(1, Math.floor(limit)), MAX_LIST);
+      const q =
+        `${encodeURIComponent('sort[0][field]')}=${encodeURIComponent('Received at')}` +
+        `&${encodeURIComponent('sort[0][direction]')}=desc&maxRecords=${max}`;
+      const data = await call(`${base}?${q}`, { method: 'GET' });
+      const out: StoredEmail[] = [];
+      for (const r of data.records ?? []) {
+        const f = r.fields;
+        const id = f[ID_FIELD];
+        if (typeof id !== 'string' || typeof f.Subject !== 'string' || typeof f['Received at'] !== 'string') continue;
+        const entry = toEntry(f);
+        const preview = typeof f.Preview === 'string' ? f.Preview : '';
+        out.push({
+          email: {
+            id,
+            subject: f.Subject,
+            fromName: typeof f['From name'] === 'string' ? f['From name'] : '',
+            fromAddress: typeof f['From address'] === 'string' ? f['From address'] : '',
+            receivedAt: f['Received at'],
+            isRead: f['Is read'] === true,
+            bodyText: preview,
+            preview,
+            ...(typeof f['Outlook link'] === 'string' && f['Outlook link'] ? { outlookLink: f['Outlook link'] } : {}),
+          },
+          suggestion: entry.suggestion,
+          handled: entry.handled,
+        });
+      }
+      return out;
     },
     async setHandled(id, handled) {
       await upsert({ [ID_FIELD]: id, Handled: handled });

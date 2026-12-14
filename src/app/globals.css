@@ -124,3 +124,16 @@ button { font: inherit; cursor: pointer; }
   .app { padding: 14px; }
   .stats { grid-template-columns: 1fr; }
 }
+
+.login { max-width: 380px; padding-top: 12vh; }
+.login form { display: grid; gap: 12px; }
+.login h1 { font-size: 20px; margin: 0 0 4px; }
+.login input {
+  font: inherit; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--text);
+}
+.login .primary {
+  border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 8px; padding: 9px 14px;
+}
+.login .primary:disabled { opacity: 0.6; cursor: default; }
+button.link { background: none; border: 0; color: var(--accent); padding: 0; text-decoration: underline; }
