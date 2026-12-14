@@ -17,7 +17,7 @@ Rules for the suggested reply:
 Respond with JSON only, no other text, in exactly this shape:
 {"summary": string (1-2 sentences), "priority": "High" | "Medium" | "Low", "replyNeeded": boolean, "suggestedReply": string, "keyPoints": string[], "risks": string[]}`;
 
-const schema = z.object({
+export const suggestionSchema = z.object({
   summary: z.string(),
   priority: z.enum(['High', 'Medium', 'Low']),
   replyNeeded: z.boolean(),
@@ -49,7 +49,7 @@ export function parseSuggestion(raw: string): Suggestion {
   const end = text.lastIndexOf('}');
   if (start === -1 || end <= start) throw new Error('Model reply contained no JSON');
   text = text.slice(start, end + 1);
-  return schema.parse(JSON.parse(text));
+  return suggestionSchema.parse(JSON.parse(text));
 }
 
 type MessagesClient = Pick<Anthropic, 'messages'>;
