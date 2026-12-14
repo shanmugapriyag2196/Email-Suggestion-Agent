@@ -1,4 +1,5 @@
 import { getAccessToken } from '@/auth';
+import { storeFromEnv } from '@/lib/airtable';
 import { fetchEmailById } from '@/lib/graph';
 import { generateSuggestion } from '@/lib/suggest';
 import { graphFailure, jsonError } from '@/lib/api-errors';
@@ -11,12 +12,26 @@ export async function POST(req: Request): Promise<Response> {
   if ('error' in access) return jsonError(access.error, 401);
 
   let id: unknown;
+  let regenerate = false;
   try {
-    id = ((await req.json()) as { id?: unknown }).id;
+    const body = (await req.json()) as { id?: unknown; regenerate?: unknown };
+    id = body.id;
+    regenerate = body.regenerate === true;
   } catch {
     return jsonError('bad_request', 400);
   }
   if (typeof id !== 'string' || !id) return jsonError('bad_request', 400);
+
+  const store = storeFromEnv();
+
+  if (store && !regenerate) {
+    try {
+      const stored = (await store.getByMessageIds([id])).get(id)?.suggestion;
+      if (stored) return Response.json({ suggestion: stored, saved: true });
+    } catch {
+      /* Airtable unavailable: fall through and generate a fresh suggestion */
+    }
+  }
 
   let email;
   try {
@@ -26,9 +41,21 @@ export async function POST(req: Request): Promise<Response> {
   }
   if (!email) return jsonError('not_found', 404);
 
+  let suggestion;
   try {
-    return Response.json({ suggestion: await generateSuggestion(email) });
+    suggestion = await generateSuggestion(email);
   } catch {
     return jsonError('suggestion_failed', 502);
   }
+
+  let saved = false;
+  if (store) {
+    try {
+      await store.saveSuggestion(id, suggestion);
+      saved = true;
+    } catch {
+      /* shown to the user as "not saved" */
+    }
+  }
+  return Response.json({ suggestion, saved });
 }

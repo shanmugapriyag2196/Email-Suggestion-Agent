@@ -7,12 +7,18 @@ vi.mock('@/lib/graph', async (orig) => ({
   fetchEmailById: vi.fn(),
 }));
 vi.mock('@/lib/suggest', () => ({ generateSuggestion: vi.fn() }));
+vi.mock('@/lib/airtable', async (orig) => ({
+  ...(await orig<typeof import('@/lib/airtable')>()),
+  storeFromEnv: vi.fn(),
+}));
 
 import { getAccessToken } from '@/auth';
 import { fetchRecentEmails, fetchEmailById, GraphError } from '@/lib/graph';
 import { generateSuggestion } from '@/lib/suggest';
+import { storeFromEnv, AirtableError, type Store } from '@/lib/airtable';
 import { GET } from '@/app/api/emails/route';
 import { POST } from '@/app/api/suggest/route';
+import { POST as HANDLED } from '@/app/api/handled/route';
 import type { Email, Suggestion } from '@/lib/types';
 
 const email: Email = {
@@ -25,9 +31,19 @@ const suggestion: Suggestion = {
 const post = (body: unknown) =>
   new Request('http://localhost/api/suggest', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) });
 
+const makeStore = (over: Partial<Store> = {}): Store => ({
+  getByMessageIds: vi.fn().mockResolvedValue(new Map()),
+  saveSuggestion: vi.fn().mockResolvedValue(undefined),
+  setHandled: vi.fn().mockResolvedValue(undefined),
+  ...over,
+});
+const handledPost = (body: unknown) =>
+  new Request('http://localhost/api/handled', { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body) });
+
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(getAccessToken).mockResolvedValue({ token: 'tok' });
+  vi.mocked(storeFromEnv).mockReturnValue(null);
 });
 
 describe('GET /api/emails', () => {
@@ -44,11 +60,35 @@ describe('GET /api/emails', () => {
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: 'session_expired' });
   });
-  it('returns the emails', async () => {
+  it('returns the emails with storage off when Airtable is not configured', async () => {
     vi.mocked(fetchRecentEmails).mockResolvedValue([email]);
     const res = await GET();
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ emails: [email] });
+    expect(await res.json()).toEqual({ emails: [email], suggestions: {}, handled: [], storage: 'off' });
+  });
+  it('merges stored suggestions and handled flags into the response', async () => {
+    vi.mocked(fetchRecentEmails).mockResolvedValue([email]);
+    const store = makeStore({
+      getByMessageIds: vi.fn().mockResolvedValue(
+        new Map([
+          ['m1', { suggestion, handled: true }],
+          ['m2', { suggestion: null, handled: false }],
+        ]),
+      ),
+    });
+    vi.mocked(storeFromEnv).mockReturnValue(store);
+    const body = await (await GET()).json();
+    expect(store.getByMessageIds).toHaveBeenCalledWith(['m1']);
+    expect(body).toEqual({ emails: [email], suggestions: { m1: suggestion }, handled: ['m1'], storage: 'ok' });
+  });
+  it('still returns emails when Airtable fails', async () => {
+    vi.mocked(fetchRecentEmails).mockResolvedValue([email]);
+    vi.mocked(storeFromEnv).mockReturnValue(
+      makeStore({ getByMessageIds: vi.fn().mockRejectedValue(new AirtableError(429)) }),
+    );
+    const res = await GET();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ emails: [email], suggestions: {}, handled: [], storage: 'unavailable' });
   });
   it('maps Graph 429 to 429 rate_limited', async () => {
     vi.mocked(fetchRecentEmails).mockRejectedValue(new GraphError(429));
@@ -89,8 +129,50 @@ describe('POST /api/suggest', () => {
     vi.mocked(generateSuggestion).mockResolvedValue(suggestion);
     const res = await POST(post({ id: 'm1', bodyText: 'forged by browser' }));
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ suggestion });
+    expect(await res.json()).toEqual({ suggestion, saved: false });
     expect(generateSuggestion).toHaveBeenCalledWith(email);
+  });
+  it('returns a stored suggestion without calling Graph or Claude', async () => {
+    const store = makeStore({ getByMessageIds: vi.fn().mockResolvedValue(new Map([['m1', { suggestion, handled: false }]])) });
+    vi.mocked(storeFromEnv).mockReturnValue(store);
+    const res = await POST(post({ id: 'm1' }));
+    expect(await res.json()).toEqual({ suggestion, saved: true });
+    expect(generateSuggestion).not.toHaveBeenCalled();
+    expect(fetchEmailById).not.toHaveBeenCalled();
+  });
+  it('generates and saves when nothing is stored', async () => {
+    const store = makeStore();
+    vi.mocked(storeFromEnv).mockReturnValue(store);
+    vi.mocked(fetchEmailById).mockResolvedValue(email);
+    vi.mocked(generateSuggestion).mockResolvedValue(suggestion);
+    const res = await POST(post({ id: 'm1' }));
+    expect(await res.json()).toEqual({ suggestion, saved: true });
+    expect(store.saveSuggestion).toHaveBeenCalledWith('m1', suggestion);
+  });
+  it('regenerate calls Claude again even when one is stored, and overwrites it', async () => {
+    const store = makeStore({ getByMessageIds: vi.fn().mockResolvedValue(new Map([['m1', { suggestion, handled: false }]])) });
+    vi.mocked(storeFromEnv).mockReturnValue(store);
+    vi.mocked(fetchEmailById).mockResolvedValue(email);
+    const fresh = { ...suggestion, summary: 'new' };
+    vi.mocked(generateSuggestion).mockResolvedValue(fresh);
+    const res = await POST(post({ id: 'm1', regenerate: true }));
+    expect(await res.json()).toEqual({ suggestion: fresh, saved: true });
+    expect(generateSuggestion).toHaveBeenCalledTimes(1);
+    expect(store.saveSuggestion).toHaveBeenCalledWith('m1', fresh);
+  });
+  it('still returns the suggestion, saved:false, when saving fails', async () => {
+    vi.mocked(storeFromEnv).mockReturnValue(makeStore({ saveSuggestion: vi.fn().mockRejectedValue(new AirtableError(500)) }));
+    vi.mocked(fetchEmailById).mockResolvedValue(email);
+    vi.mocked(generateSuggestion).mockResolvedValue(suggestion);
+    const res = await POST(post({ id: 'm1' }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ suggestion, saved: false });
+  });
+  it('falls back to generating when the stored lookup fails', async () => {
+    vi.mocked(storeFromEnv).mockReturnValue(makeStore({ getByMessageIds: vi.fn().mockRejectedValue(new AirtableError(401)) }));
+    vi.mocked(fetchEmailById).mockResolvedValue(email);
+    vi.mocked(generateSuggestion).mockResolvedValue(suggestion);
+    expect((await POST(post({ id: 'm1' }))).status).toBe(200);
   });
   it('returns 502 suggestion_failed when the model output is invalid', async () => {
     vi.mocked(fetchEmailById).mockResolvedValue(email);
@@ -98,5 +180,33 @@ describe('POST /api/suggest', () => {
     const res = await POST(post({ id: 'm1' }));
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: 'suggestion_failed' });
+  });
+});
+
+describe('POST /api/handled', () => {
+  it('requires sign-in', async () => {
+    vi.mocked(getAccessToken).mockResolvedValue({ error: 'unauthenticated' });
+    expect((await HANDLED(handledPost({ id: 'm1', handled: true }))).status).toBe(401);
+  });
+  it('validates the body', async () => {
+    vi.mocked(storeFromEnv).mockReturnValue(makeStore());
+    expect((await HANDLED(handledPost({ id: 'm1' }))).status).toBe(400);
+    expect((await HANDLED(handledPost({ handled: true }))).status).toBe(400);
+    expect((await HANDLED(handledPost('nope'))).status).toBe(400);
+  });
+  it('saves the flag', async () => {
+    const store = makeStore();
+    vi.mocked(storeFromEnv).mockReturnValue(store);
+    const res = await HANDLED(handledPost({ id: 'm1', handled: true }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(store.setHandled).toHaveBeenCalledWith('m1', true);
+  });
+  it('returns 503 when Airtable is not configured or fails', async () => {
+    expect((await HANDLED(handledPost({ id: 'm1', handled: true }))).status).toBe(503);
+    vi.mocked(storeFromEnv).mockReturnValue(makeStore({ setHandled: vi.fn().mockRejectedValue(new AirtableError(500)) }));
+    const res = await HANDLED(handledPost({ id: 'm1', handled: true }));
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'storage_unavailable' });
   });
 });
