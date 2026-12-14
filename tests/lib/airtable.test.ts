@@ -174,6 +174,12 @@ describe('listRecent', () => {
     expect(only.suggestion).toBeNull();
   });
 
+  it('drops a stored Outlook link that is not https', async () => {
+    const f = vi.fn(() => json({ records: [stored('m1', { 'Outlook link': 'javascript:alert(1)' })] }));
+    const [only] = await createStore(cfg, asFetch(f)).listRecent(10);
+    expect(only.email.outlookLink).toBeUndefined();
+  });
+
   it('caps the limit at 100 and throws AirtableError on failure', async () => {
     const f = vi.fn((_u: string) => json({ records: [] }));
     await createStore(cfg, asFetch(f)).listRecent(500);

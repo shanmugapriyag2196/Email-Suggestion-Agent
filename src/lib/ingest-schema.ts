@@ -8,7 +8,7 @@ export const MAX_BODY_BYTES = 1_000_000;
 const id = z.string().min(1).max(512);
 
 const suggestion = z.object({
-  summary: z.string().max(2000),
+  summary: z.string().min(1).max(2000),
   priority: z.enum(['High', 'Medium', 'Low']),
   replyNeeded: z.boolean(),
   suggestedReply: z.string().max(10_000),
@@ -35,7 +35,21 @@ const email = z.object({
   suggestion,
 });
 
-export const ingestBody = z.object({ emails: z.array(email).min(1).max(MAX_BATCH) });
+export const ingestBody = z.object({
+  emails: z
+    .array(email)
+    .min(1)
+    .max(MAX_BATCH)
+    // Airtable rejects a request that upserts the same Message ID twice: keep the last copy of each.
+    .transform((list) => {
+      const byId = new Map<string, (typeof list)[number]>();
+      for (const e of list) {
+        byId.delete(e.id);
+        byId.set(e.id, e);
+      }
+      return [...byId.values()];
+    }),
+});
 export const checkBody = z.object({ ids: z.array(id).max(MAX_CHECK_IDS) });
 
 /** Reads and parses a JSON body, refusing anything over MAX_BODY_BYTES. Returns undefined when invalid. */

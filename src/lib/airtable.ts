@@ -151,7 +151,9 @@ export function createStore(cfg: Config, fetchImpl: typeof fetch = fetch): Store
             isRead: f['Is read'] === true,
             bodyText: preview,
             preview,
-            ...(typeof f['Outlook link'] === 'string' && f['Outlook link'] ? { outlookLink: f['Outlook link'] } : {}),
+            ...(typeof f['Outlook link'] === 'string' && f['Outlook link'].startsWith('https://')
+              ? { outlookLink: f['Outlook link'] }
+              : {}),
           },
           suggestion: entry.suggestion,
           handled: entry.handled,

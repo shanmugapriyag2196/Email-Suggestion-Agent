@@ -107,6 +107,9 @@ export function Dashboard() {
       )}
 
       {status === 'loading' && emails.length === 0 && <p className="state">Loading emails…</p>}
+      {status === 'ok' && storage === 'unavailable' && emails.length === 0 && (
+        <p className="state">Nothing to show yet. Airtable will be retried in a minute.</p>
+      )}
       {status === 'error' && emails.length === 0 && (
         <p className="state">Couldn&apos;t load your emails. Retrying in a minute.</p>
       )}

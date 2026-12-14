@@ -100,6 +100,20 @@ describe('POST /api/ingest', () => {
     expect(saved.map((r) => r.id)).toEqual(['m1', 'm2']);
     expect(saved[0].receivedAt).toBe('2026-12-14T09:30:00.000Z');
   });
+  it('keeps only the last copy when an id repeats in one batch', async () => {
+    const store = makeStore();
+    vi.mocked(storeFromEnv).mockReturnValue(store);
+    const res = await INGEST(post('/api/ingest', { emails: [email('m1', { subject: 'old' }), email('m2'), email('m1', { subject: 'new' })] }));
+    expect(await res.json()).toEqual({ saved: 2 });
+    const saved = vi.mocked(store.saveEmails).mock.calls[0][0];
+    expect(saved.map((r) => [r.id, r.subject])).toEqual([['m2', 'Quarterly review'], ['m1', 'new']]);
+  });
+  it('rejects an empty summary', async () => {
+    const store = makeStore();
+    vi.mocked(storeFromEnv).mockReturnValue(store);
+    const res = await INGEST(post('/api/ingest', { emails: [email('m1', { suggestion: { ...suggestion, summary: '' } })] }));
+    expect(res.status).toBe(400);
+  });
   it('truncates an over-long preview to 1000 characters', async () => {
     const store = makeStore();
     vi.mocked(storeFromEnv).mockReturnValue(store);

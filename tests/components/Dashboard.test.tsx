@@ -146,6 +146,13 @@ describe('Dashboard', () => {
     expect(form).toHaveAttribute('method', 'post');
   });
 
+  it('says so on first load when Airtable is unavailable', async () => {
+    stubFetch({ emails: () => json(payload({ storage: 'unavailable', emails: [], suggestions: {} })) });
+    render(<Dashboard />);
+    expect(await screen.findByText(/airtable is unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText(/nothing to show yet/i)).toBeInTheDocument();
+  });
+
   it('warns when Airtable is not configured', async () => {
     stubFetch({ emails: () => json(payload({ storage: 'off', emails: [], suggestions: {} })) });
     render(<Dashboard />);
