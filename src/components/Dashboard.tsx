@@ -82,7 +82,12 @@ export function Dashboard() {
   return (
     <div className="app">
       <header className="topbar">
-        <h1>Email Suggestions</h1>
+        <div className="brand">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/vg-logo-white.png" alt="Value Global" width={126} height={30} />
+          <span className="divider" aria-hidden="true" />
+          <h1>Email Suggestions</h1>
+        </div>
         <div className="who">
           <form action="/api/logout" method="post">
             <button type="submit" className="link">Sign out</button>

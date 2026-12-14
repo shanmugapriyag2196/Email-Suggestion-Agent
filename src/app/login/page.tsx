@@ -38,6 +38,11 @@ export default function LoginPage() {
   return (
     <div className="app login">
       <form className="card" onSubmit={submit}>
+        <div className="login-head">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/vg-logo-white.png" alt="Value Global" width={143} height={34} />
+        </div>
+        <div className="login-body">
         <h1>Email Suggestions</h1>
         <label htmlFor="passcode">Passcode</label>
         <input
@@ -50,6 +55,7 @@ export default function LoginPage() {
         />
         {error && <p className="notice error" role="alert">{error}</p>}
         <button type="submit" className="primary" disabled={busy || !passcode}>Sign in</button>
+        </div>
       </form>
     </div>
   );
