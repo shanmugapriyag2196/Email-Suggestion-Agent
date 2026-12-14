@@ -51,3 +51,12 @@ The user chose hosting on Vercel with GitHub. Findings that shaped the design:
 
 ## Left to the builder
 Exact visual styling, prompt wording, polling and error-retry details, test setup.
+
+## Amendment 2026-12-14: Airtable storage (replaces "Storage: none in the cloud")
+Requested by the user. Reconfirmed by the user: the tool shows suggestions only and never replies or sends.
+
+- **What is stored (my call, privacy-minimal):** one Airtable record per email in a table named `Suggestions`: Message ID (primary), Summary, Priority (single select High/Medium/Low), Reply needed (checkbox), Suggested reply, Key points, Risks, Handled (checkbox), Generated at. **Not stored:** subject, sender, body. The inbox list still comes live from Outlook. Open question for the user: also store subject, sender and received time? (Default: no.)
+- **Flow:** `/api/emails` returns recent emails merged with their stored suggestion and handled flag (one Airtable lookup for the listed ids). `/api/suggest` returns the stored suggestion if one exists, otherwise generates, stores and returns it; Regenerate overwrites. A new `/api/handled` route sets the Handled flag. The browser localStorage cache is removed.
+- **If Airtable is unreachable:** suggestions are still generated and shown, but not saved; the dashboard shows a small "not saved" notice. Mail is never blocked by Airtable.
+- **Config (env vars):** `AIRTABLE_TOKEN` (personal access token scoped to one base, scopes `data.records:read` and `data.records:write` only), `AIRTABLE_BASE_ID`, `AIRTABLE_TABLE` (default `Suggestions`).
+- **Risk:** the AI text can still mention client details, and Airtable is a third-party cloud service. The user must confirm this is approved under Value Global policy, as for the Claude API.
