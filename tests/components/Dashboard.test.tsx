@@ -205,5 +205,64 @@ describe('Dashboard', () => {
     expect(await screen.findByText(/handled status couldn.t be saved/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /mark not handled/i })).toBeInTheDocument();
   });
+
+  it('does not blank stored suggestions or re-ask Claude when Airtable goes down mid-session', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let n = 0;
+    const f = stubFetch({
+      emails: () =>
+        json(
+          ++n === 1
+            ? payload({ suggestions: { m1: suggestion, m2: suggestion } })
+            : payload({ storage: 'unavailable' }),
+        ),
+    });
+    render(<Dashboard userEmail="me@x.com" />);
+    expect(await screen.findByText('Asks to meet Friday.')).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(await screen.findByText(/airtable is unavailable/i)).toBeInTheDocument();
+    expect(screen.getByText('Asks to meet Friday.')).toBeInTheDocument();
+    expect(suggestCalls(f)).toHaveLength(0);
+  });
+
+  it('lets the server win after our handled change was saved and a later refresh disagrees', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    stubFetch({ emails: () => json(payload({ suggestions: { m1: suggestion, m2: suggestion } })) });
+    render(<Dashboard userEmail="me@x.com" />);
+    await user.click(await screen.findByRole('button', { name: /mark handled/i }));
+    expect(await screen.findByRole('button', { name: /mark not handled/i })).toBeInTheDocument();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(await screen.findByRole('button', { name: /mark handled/i })).toBeInTheDocument();
+  });
+
+  it('clears the handled-save warning after a later save succeeds', async () => {
+    const user = userEvent.setup();
+    let n = 0;
+    stubFetch({ handled: () => (++n === 1 ? json({ error: 'storage_unavailable' }, 503) : json({ ok: true })) });
+    render(<Dashboard userEmail="me@x.com" />);
+    await user.click(await screen.findByRole('button', { name: /mark handled/i }));
+    expect(await screen.findByText(/handled status couldn.t be saved/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /mark not handled/i }));
+    await waitFor(() => expect(screen.queryByText(/handled status couldn.t be saved/i)).not.toBeInTheDocument());
+  });
+
+  it('sends quick successive handled toggles one at a time, in order', async () => {
+    const user = userEvent.setup();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let n = 0;
+    const f = stubFetch({
+      handled: () => (++n === 1 ? ({ then: (res: (v: Response) => void) => gate.then(() => res(json({ ok: true }))) } as never) : json({ ok: true })),
+    });
+    render(<Dashboard userEmail="me@x.com" />);
+    await user.click(await screen.findByRole('button', { name: /mark handled/i }));
+    await user.click(await screen.findByRole('button', { name: /mark not handled/i }));
+    const calls = () => f.mock.calls.filter(([u]) => String(u).startsWith('/api/handled'));
+    expect(calls()).toHaveLength(1);
+    release();
+    await waitFor(() => expect(calls()).toHaveLength(2));
+    expect(calls().map(([, i]) => JSON.parse(String(i?.body)).handled)).toEqual([true, false]);
+  });
 });
 

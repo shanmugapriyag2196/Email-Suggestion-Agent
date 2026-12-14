@@ -1,7 +1,7 @@
 import { getAccessToken } from '@/auth';
 import { storeFromEnv } from '@/lib/airtable';
 import { fetchRecentEmails } from '@/lib/graph';
-import { graphFailure, jsonError } from '@/lib/api-errors';
+import { graphFailure, jsonError, logAirtable } from '@/lib/api-errors';
 import type { Suggestion } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -28,7 +28,8 @@ export async function GET(): Promise<Response> {
         if (entry.suggestion) suggestions[id] = entry.suggestion;
         if (entry.handled) handled.push(id);
       }
-    } catch {
+    } catch (e) {
+      logAirtable('lookup', e);
       storage = 'unavailable';
     }
   }

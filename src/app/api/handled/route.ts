@@ -1,6 +1,6 @@
 import { getAccessToken } from '@/auth';
 import { storeFromEnv } from '@/lib/airtable';
-import { jsonError } from '@/lib/api-errors';
+import { jsonError, logAirtable } from '@/lib/api-errors';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,7 +22,8 @@ export async function POST(req: Request): Promise<Response> {
   try {
     await store.setHandled(id, handled);
     return Response.json({ ok: true });
-  } catch {
+  } catch (e) {
+    logAirtable('handled', e);
     return jsonError('storage_unavailable', 503);
   }
 }

@@ -25,7 +25,7 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
   const [filter, setFilter] = useState<Filter>('all');
   // Local changes on top of what the server reports. A null suggestion means "cleared, regenerating".
   const [localSuggestions, setLocalSuggestions] = useState<Record<string, Suggestion | null>>({});
-  const [handledOverride, setHandledOverride] = useState<Record<string, boolean>>({});
+  const [handledOverride, setHandledOverride] = useState<Record<string, { value: boolean; confirmed: boolean }>>({});
   const [failed, setFailed] = useState<Set<string>>(new Set());
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [authExpired, setAuthExpired] = useState(false);
@@ -33,6 +33,8 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
   const [handledSaveFailed, setHandledSaveFailed] = useState(false);
   const inFlight = useRef<string | null>(null);
   const forced = useRef<Set<string>>(new Set());
+  const handledVersion = useRef<Record<string, number>>({});
+  const handledChain = useRef<Map<string, Promise<void>>>(new Map());
 
   const selected = emails.find((e) => e.id === selectedId) ?? emails[0] ?? null;
 
@@ -47,18 +49,19 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
 
   const handledIds = useMemo(() => {
     const set = new Set(storedHandled);
-    for (const [id, value] of Object.entries(handledOverride)) {
+    for (const [id, { value }] of Object.entries(handledOverride)) {
       if (value) set.add(id);
       else set.delete(id);
     }
     return set;
   }, [storedHandled, handledOverride]);
 
-  // Once the server reports the same handled state we chose locally, drop the local override.
+  // A fresh server answer replaces local handled changes that were already saved, or that it agrees with.
+  // Changes that are still being saved, or that failed to save, are kept.
   useEffect(() => {
     const server = new Set(storedHandled);
     setHandledOverride((prev) => {
-      const entries = Object.entries(prev).filter(([id, v]) => server.has(id) !== v);
+      const entries = Object.entries(prev).filter(([id, o]) => !o.confirmed && server.has(id) !== o.value);
       return entries.length === Object.keys(prev).length ? prev : Object.fromEntries(entries);
     });
   }, [storedHandled]);
@@ -114,19 +117,30 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
     });
   }
 
-  async function toggleHandled(id: string) {
+  function toggleHandled(id: string) {
     const value = !handledIds.has(id);
-    setHandledOverride((p) => ({ ...p, [id]: value }));
-    try {
-      const res = await fetch('/api/handled', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, handled: value }),
-      });
-      if (!res.ok) setHandledSaveFailed(true);
-    } catch {
-      setHandledSaveFailed(true);
-    }
+    const version = (handledVersion.current[id] ?? 0) + 1;
+    handledVersion.current[id] = version;
+    setHandledOverride((p) => ({ ...p, [id]: { value, confirmed: false } }));
+    // Saves for one email run one after another so the last click is the last write.
+    const previous = handledChain.current.get(id) ?? Promise.resolve();
+    const run = previous.then(async () => {
+      try {
+        const res = await fetch('/api/handled', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, handled: value }),
+        });
+        if (!res.ok) throw new Error(String(res.status));
+        setHandledSaveFailed(false);
+        if (handledVersion.current[id] === version) {
+          setHandledOverride((p) => (p[id] ? { ...p, [id]: { ...p[id], confirmed: true } } : p));
+        }
+      } catch {
+        setHandledSaveFailed(true);
+      }
+    });
+    handledChain.current.set(id, run);
   }
 
   const expired = status === 'expired' || authExpired;
@@ -192,7 +206,7 @@ export function Dashboard({ userEmail }: { userEmail: string }) {
                   handled={selectedItem.handled}
                   onRegenerate={() => regenerate(selected.id)}
                   onRetry={() => regenerate(selected.id)}
-                  onToggleHandled={() => void toggleHandled(selected.id)}
+                  onToggleHandled={() => toggleHandled(selected.id)}
                 />
               </section>
             )}

@@ -2,7 +2,7 @@ import { getAccessToken } from '@/auth';
 import { storeFromEnv } from '@/lib/airtable';
 import { fetchEmailById } from '@/lib/graph';
 import { generateSuggestion } from '@/lib/suggest';
-import { graphFailure, jsonError } from '@/lib/api-errors';
+import { graphFailure, jsonError, logAirtable } from '@/lib/api-errors';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -28,8 +28,8 @@ export async function POST(req: Request): Promise<Response> {
     try {
       const stored = (await store.getByMessageIds([id])).get(id)?.suggestion;
       if (stored) return Response.json({ suggestion: stored, saved: true });
-    } catch {
-      /* Airtable unavailable: fall through and generate a fresh suggestion */
+    } catch (e) {
+      logAirtable('lookup', e); // fall through and generate a fresh suggestion
     }
   }
 
@@ -53,8 +53,8 @@ export async function POST(req: Request): Promise<Response> {
     try {
       await store.saveSuggestion(id, suggestion);
       saved = true;
-    } catch {
-      /* shown to the user as "not saved" */
+    } catch (e) {
+      logAirtable('save', e); // shown to the user as "not saved"
     }
   }
   return Response.json({ suggestion, saved });

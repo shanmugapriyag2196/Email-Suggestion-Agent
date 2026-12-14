@@ -210,3 +210,38 @@ describe('POST /api/handled', () => {
     expect(await res.json()).toEqual({ error: 'storage_unavailable' });
   });
 });
+
+describe('Airtable failures are logged by status only', () => {
+  it('logs the status and never the message id', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(storeFromEnv).mockReturnValue(
+      makeStore({ setHandled: vi.fn().mockRejectedValue(new AirtableError(422)) }),
+    );
+    await HANDLED(handledPost({ id: 'secret-message-id', handled: true }));
+    expect(spy).toHaveBeenCalled();
+    const logged = JSON.stringify(spy.mock.calls);
+    expect(logged).toContain('422');
+    expect(logged).toContain('airtable');
+    expect(logged).not.toContain('secret-message-id');
+    spy.mockRestore();
+  });
+  it('logs a failed lookup and a failed save too', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(storeFromEnv).mockReturnValue(
+      makeStore({
+        getByMessageIds: vi.fn().mockRejectedValue(new AirtableError(403)),
+        saveSuggestion: vi.fn().mockRejectedValue(new AirtableError(422)),
+      }),
+    );
+    vi.mocked(fetchRecentEmails).mockResolvedValue([email]);
+    vi.mocked(fetchEmailById).mockResolvedValue(email);
+    vi.mocked(generateSuggestion).mockResolvedValue(suggestion);
+    await GET();
+    await POST(post({ id: 'm1' }));
+    const logged = JSON.stringify(spy.mock.calls);
+    expect(logged).toContain('403');
+    expect(logged).toContain('422');
+    spy.mockRestore();
+  });
+});
+
