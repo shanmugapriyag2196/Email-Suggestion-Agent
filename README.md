@@ -1,28 +1,43 @@
 # Email Suggestion Dashboard
 
-A single-user dashboard that shows new Outlook emails and a suggested answer for each. It only **reads** your mailbox (Microsoft permission `Mail.Read`) and never sends, replies to, or changes any email.
+A single-user dashboard that shows your incoming Outlook emails with an AI summary, a priority and a suggested reply for each. **It never sends, replies to, forwards or deletes email.**
 
-How it works: you sign in with Microsoft; the dashboard checks your inbox every 60 seconds while it is open; for each email Claude produces a summary, priority, whether a reply is needed, a suggested reply, key points and risks. Suggestions and your "handled" marks are saved in Airtable, so they sync across devices and each email is only analysed once. Airtable never receives the subject, sender or body.
+## How it works
 
-> **Confidentiality:** email text (sender, subject, body up to 8,000 characters) is sent to the Claude API to produce suggestions, and the resulting suggestions (which can mention client details) are stored in Airtable. Confirm both are approved under Value Global policy before using this with client email.
+```
+Outlook  ──(Claude's Microsoft 365 connector, read-only tools)──►  scheduled Claude task (your computer)
+                                                                        │  writes summary / priority / suggested reply
+                                                                        ▼
+                                              POST /api/ingest  (bearer INGEST_TOKEN)  ──►  Vercel app  ──►  Airtable
+                                                                                                   ▲
+                                                          Dashboard (passcode login) reads Airtable ┘
+```
+
+- **No Microsoft app registration, secret or Anthropic API key** is used by the Vercel app. Outlook is read by Claude through the Microsoft 365 connector you connected in Claude.
+- The scheduled task runs **only while the Claude desktop app is open and the computer is awake**. New emails appear after the next run (about every 15 minutes), not instantly.
+- Airtable stores, per email: subject, sender, received time, a short preview (max 1,000 characters, not the full email), an Outlook link, the AI summary, priority, reply-needed flag, suggested reply, key points, risks, and your "handled" mark.
+
+> **Limits you should know about**
+> - **Read-only is a rule, not a Microsoft-enforced limit.** Claude's Microsoft 365 connector has permissions that include writing mail. The task instructions allow only its search and read tools, and this app contains no mail-writing code, but Microsoft itself does not stop the connector from sending if it were told to.
+> - **Confidentiality:** email previews and AI text about client emails are stored in Airtable and processed by Claude. Confirm both are approved under Value Global policy before using client email.
+> - The passcode login has no lockout (only a short delay after a wrong try). Use a long passcode (16+ characters).
 
 ## Setup
 
-### 1. Register the app in Microsoft Entra
-1. Open https://entra.microsoft.com → **App registrations** → **New registration**.
-2. Name: `Email Suggestion Dashboard`. Supported account types: **this organizational directory only**.
-3. Redirect URI (type **Web**): `https://<your-vercel-domain>/api/auth/callback/microsoft-entra-id`. Add a second one for local use: `http://localhost:3000/api/auth/callback/microsoft-entra-id`.
-4. **API permissions** → Add → Microsoft Graph → *Delegated*: `Mail.Read`, `User.Read`, `offline_access`, `openid`, `profile`, `email`. If your tenant requires it, ask your IT admin for **admin consent**. Do not add any other permission.
-5. **Certificates & secrets** → New client secret → copy the **Value** immediately.
-6. From **Overview** copy the **Application (client) ID** and **Directory (tenant) ID**.
-
-### 2. Create the Airtable base
-1. In Airtable create a **new, dedicated base** and a table named `Suggestions` (or choose another name and set `AIRTABLE_TABLE`).
+### 1. Airtable
+1. Create a **new, dedicated base** with a table named `Suggestions` (or choose another name and set `AIRTABLE_TABLE`).
 2. Create exactly these fields (names are case-sensitive):
 
 | Field | Type |
 |---|---|
 | `Message ID` | Single line text (primary field) |
+| `Subject` | Single line text |
+| `From name` | Single line text |
+| `From address` | Single line text |
+| `Received at` | Date, **include a time field, UTC** (plain text also works) |
+| `Preview` | Long text |
+| `Is read` | Checkbox |
+| `Outlook link` | URL (or single line text) |
 | `Summary` | Long text |
 | `Priority` | Single select with options `High`, `Medium`, `Low` |
 | `Reply needed` | Checkbox |
@@ -32,39 +47,34 @@ How it works: you sign in with Microsoft; the dashboard checks your inbox every 
 | `Handled` | Checkbox |
 | `Generated at` | Single line text |
 
-3. Create a **personal access token** (airtable.com/create/tokens) with only the scopes `data.records:read` and `data.records:write`, with access to this one base only.
-4. The base ID is in the base URL (starts with `app`).
+3. Create a **personal access token** (airtable.com/create/tokens) with only `data.records:read` and `data.records:write`, limited to this one base. The base ID starts with `app` (shown in the base URL).
 
-If Airtable is not configured or is down, the dashboard still works and shows a "not saved" notice.
-
-### 3. Environment variables
-Copy `.env.example` to `.env.local` for local use; set the same names in Vercel (Project → Settings → Environment Variables).
+### 2. Environment variables (Vercel → Project → Settings → Environment Variables → Production)
 
 | Name | Value |
 |---|---|
-| `AUTH_SECRET` | random string, e.g. `npx auth secret` |
-| `AUTH_MICROSOFT_ENTRA_ID_ID` | Application (client) ID |
-| `AUTH_MICROSOFT_ENTRA_ID_SECRET` | client secret value |
-| `AUTH_MICROSOFT_ENTRA_ID_ISSUER` | `https://login.microsoftonline.com/<tenant-id>/v2.0` |
-| `ALLOWED_EMAIL` | the Microsoft sign-in address allowed to use the dashboard (anyone else is refused) |
-| `ALLOWED_OID` | recommended: your Entra object id (Entra → Users → your profile → Object ID). When set, sign-in also requires this id, which is stronger than matching an email address |
-| `ANTHROPIC_API_KEY` | your Claude API key |
-| `AIRTABLE_TOKEN` | the Airtable personal access token |
+| `DASHBOARD_PASSCODE` | the passcode you will type to open the dashboard (16+ characters) |
+| `SESSION_SECRET` | a long random string (32+ characters) used to sign the login cookie |
+| `INGEST_TOKEN` | a long random string; the scheduled task sends it with every upload |
+| `AIRTABLE_TOKEN` | the Airtable token |
 | `AIRTABLE_BASE_ID` | the base ID (`app…`) |
 | `AIRTABLE_TABLE` | optional, defaults to `Suggestions` |
-| `AUTH_URL` | production only: `https://<your-vercel-domain>` |
+
+Generate random strings with: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`. Enter secrets in Vercel yourself; do not share them in chat or commit them.
+
+Then **redeploy** (variables apply to new deployments only).
+
+### 3. The scheduled Claude task
+1. Save the `INGEST_TOKEN` value as a single line in a file on your computer, for example `C:\Users\<you>\.claude\email-suggestion-ingest-token.txt` (outside this repository).
+2. Create a scheduled task in Claude using the prompt in [docs/scheduled-task-prompt.md](docs/scheduled-task-prompt.md), set to run every 15 minutes.
+3. Click **Run now** once and approve the tools it asks for, so later runs are unattended.
 
 ### 4. Run locally
 ```
 npm install
 npm run dev     # http://localhost:3000
-npm test        # unit and component tests
+npm test
 ```
 
-### 5. Deploy
-Push to GitHub and import the repository in Vercel (framework: Next.js). Add the environment variables above, deploy, then make sure the production redirect URI from step 1.3 matches the deployed domain.
-
-## Limits
-- New mail appears within about a minute **while the dashboard is open**. There is no background job.
-- Suggestions are drafts to review. Nothing is sent from this tool.
-- Marking an email handled on one device shows on another at the next 60-second refresh.
+## Deployment
+GitHub `main` → Vercel (framework: Next.js). Every push to `main` redeploys.

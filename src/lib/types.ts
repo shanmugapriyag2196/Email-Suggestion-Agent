@@ -7,6 +7,7 @@ export type Email = {
   isRead: boolean;
   bodyText: string;
   preview: string;
+  outlookLink?: string;
 };
 
 export type Priority = 'High' | 'Medium' | 'Low';

@@ -33,9 +33,9 @@ export function useEmails(intervalMs = 60_000) {
       const data = (await res.json()) as EmailsResponse;
       if (mine < applied.current) return; // a newer response was already applied
       applied.current = mine;
-      setEmails(data.emails);
-      // While Airtable is down the server sends empty stored data; keep what we already know.
+      // While Airtable is down the server sends empty data; keep what we already know.
       if (data.storage !== 'unavailable') {
+        setEmails(data.emails);
         setSuggestions(data.suggestions ?? {});
         setHandled(data.handled ?? []);
       }

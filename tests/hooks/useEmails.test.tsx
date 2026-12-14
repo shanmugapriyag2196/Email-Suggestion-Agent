@@ -18,7 +18,7 @@ const deferred = <T,>() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('useEmails', () => {
-  it('keeps the previous suggestions and handled flags while Airtable is unavailable', async () => {
+  it('keeps the previous emails, suggestions and handled flags while Airtable is unavailable', async () => {
     const f = vi
       .fn()
       .mockResolvedValueOnce(resp({ emails: [mk('a')], suggestions: { a: sug }, handled: ['a'], storage: 'ok' }))
@@ -27,7 +27,7 @@ describe('useEmails', () => {
     const { result } = renderHook(() => useEmails(1_000_000));
     await waitFor(() => expect(result.current.status).toBe('ok'));
     await act(async () => { await result.current.refresh(); });
-    expect(result.current.emails.map((e) => e.id)).toEqual(['a', 'b']);
+    expect(result.current.emails.map((e) => e.id)).toEqual(['a']);
     expect(result.current.suggestions).toEqual({ a: sug });
     expect(result.current.handled).toEqual(['a']);
     expect(result.current.storage).toBe('unavailable');

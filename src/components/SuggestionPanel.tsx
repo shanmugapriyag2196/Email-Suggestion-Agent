@@ -5,15 +5,11 @@ import type { Suggestion } from '@/lib/types';
 
 type Props = {
   suggestion: Suggestion | null;
-  loading: boolean;
-  failed: boolean;
   handled: boolean;
-  onRegenerate: () => void;
-  onRetry: () => void;
   onToggleHandled: () => void;
 };
 
-export function SuggestionPanel({ suggestion, loading, failed, handled, onRegenerate, onRetry, onToggleHandled }: Props) {
+export function SuggestionPanel({ suggestion, handled, onToggleHandled }: Props) {
   const [copied, setCopied] = useState(false);
 
   async function copy() {
@@ -30,14 +26,9 @@ export function SuggestionPanel({ suggestion, loading, failed, handled, onRegene
   return (
     <aside className="card suggestion" aria-label="Suggested answer">
       <h3>Suggested answer</h3>
-      {failed && (
-        <div className="notice error">
-          <p>Suggestion failed — Retry</p>
-          <button type="button" onClick={onRetry}>Retry</button>
-        </div>
+      {!suggestion && (
+        <p className="muted">The suggestion will appear after the next scheduled check.</p>
       )}
-      {!failed && !suggestion && loading && <p className="muted">Generating suggestion…</p>}
-      {!failed && !suggestion && !loading && <p className="muted">Waiting to generate a suggestion…</p>}
       {suggestion && (
         <>
           <div className="chips">
@@ -64,11 +55,15 @@ export function SuggestionPanel({ suggestion, loading, failed, handled, onRegene
           )}
           <div className="actions">
             <button type="button" className="primary" onClick={copy}>{copied ? 'Copied' : 'Copy reply'}</button>
-            <button type="button" onClick={onRegenerate}>Regenerate</button>
             <button type="button" onClick={onToggleHandled}>{handled ? 'Mark not handled' : 'Mark handled'}</button>
           </div>
           <p className="muted small">Suggestions are drafts for you to review. Nothing is sent from this tool.</p>
         </>
+      )}
+      {!suggestion && (
+        <div className="actions">
+          <button type="button" onClick={onToggleHandled}>{handled ? 'Mark not handled' : 'Mark handled'}</button>
+        </div>
       )}
     </aside>
   );

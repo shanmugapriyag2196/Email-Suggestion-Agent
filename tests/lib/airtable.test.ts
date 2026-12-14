@@ -84,10 +84,16 @@ describe('getByMessageIds', () => {
   });
 });
 
-describe('saveSuggestion', () => {
-  it('upserts on Message ID and never touches Handled', async () => {
+const rec = (id: string) => ({
+  id, subject: 'Quarterly review', fromName: 'Asha Rao', fromAddress: 'asha@client.com',
+  receivedAt: '2026-12-14T09:30:00.000Z', preview: 'Can we meet Friday?', isRead: false,
+  outlookLink: 'https://outlook.office365.com/owa/?ItemID=abc', suggestion: sug,
+});
+
+describe('saveEmails', () => {
+  it('upserts on Message ID with every stored field and never touches Handled', async () => {
     const f = vi.fn((_u: string, _i?: RequestInit) => json({ records: [] }));
-    await createStore(cfg, asFetch(f)).saveSuggestion('m1', sug);
+    await createStore(cfg, asFetch(f)).saveEmails([rec('m1')]);
     const [url, init] = f.mock.calls[0];
     expect(url).toBe('https://api.airtable.com/v0/appBASE/Suggestions');
     expect(init?.method).toBe('PATCH');
@@ -95,25 +101,91 @@ describe('saveSuggestion', () => {
     expect(body.performUpsert).toEqual({ fieldsToMergeOn: ['Message ID'] });
     const fields = body.records[0].fields;
     expect(fields).toMatchObject({
-      'Message ID': 'm1', Summary: sug.summary, Priority: 'High', 'Reply needed': true,
-      'Suggested reply': sug.suggestedReply, 'Key points': 'Meeting\nFriday', Risks: 'Time not stated',
+      'Message ID': 'm1', Subject: 'Quarterly review', 'From name': 'Asha Rao', 'From address': 'asha@client.com',
+      'Received at': '2026-12-14T09:30:00.000Z', Preview: 'Can we meet Friday?', 'Is read': false,
+      'Outlook link': 'https://outlook.office365.com/owa/?ItemID=abc', Summary: sug.summary, Priority: 'High',
+      'Reply needed': true, 'Suggested reply': sug.suggestedReply, 'Key points': 'Meeting\nFriday', Risks: 'Time not stated',
     });
     expect(fields).not.toHaveProperty('Handled');
     expect(typeof fields['Generated at']).toBe('string');
-    expect(Object.keys(fields).sort()).toEqual(
-      ['Generated at', 'Key points', 'Message ID', 'Priority', 'Reply needed', 'Risks', 'Suggested reply', 'Summary'],
-    );
+  });
+
+  it('sends at most 10 records per request', async () => {
+    const f = vi.fn(() => json({ records: [] }));
+    await createStore(cfg, asFetch(f)).saveEmails(Array.from({ length: 12 }, (_, i) => rec(`m${i}`)));
+    expect(f).toHaveBeenCalledTimes(2);
+  });
+
+  it('makes no request for an empty list', async () => {
+    const f = vi.fn();
+    await createStore(cfg, asFetch(f)).saveEmails([]);
+    expect(f).not.toHaveBeenCalled();
   });
 
   it('keeps multi-line key points on one line each', async () => {
     const f = vi.fn((_u: string, _i?: RequestInit) => json({ records: [] }));
-    await createStore(cfg, asFetch(f)).saveSuggestion('m1', { ...sug, keyPoints: ['a\nb'] });
+    await createStore(cfg, asFetch(f)).saveEmails([{ ...rec('m1'), suggestion: { ...sug, keyPoints: ['a\nb'] } }]);
     expect(JSON.parse(String(f.mock.calls[0][1]?.body)).records[0].fields['Key points']).toBe('a b');
   });
 
   it('throws AirtableError on failure', async () => {
     const f = vi.fn(() => json({}, 422));
-    await expect(createStore(cfg, asFetch(f)).saveSuggestion('m1', sug)).rejects.toBeInstanceOf(AirtableError);
+    await expect(createStore(cfg, asFetch(f)).saveEmails([rec('m1')])).rejects.toBeInstanceOf(AirtableError);
+  });
+});
+
+const stored = (id: string, over: Record<string, unknown> = {}) =>
+  row(id, {
+    Subject: 'Quarterly review', 'From name': 'Asha Rao', 'From address': 'asha@client.com',
+    'Received at': '2026-12-14T09:30:00.000Z', Preview: 'Can we meet Friday?', 'Is read': true,
+    'Outlook link': 'https://outlook.office365.com/owa/?ItemID=abc', ...over,
+  });
+
+describe('listRecent', () => {
+  it('requests newest first, limited, and maps rows to emails with their suggestion', async () => {
+    const f = vi.fn((_u: string, _i?: RequestInit) => json({ records: [stored('m1', { Handled: true })] }));
+    const out = await createStore(cfg, asFetch(f)).listRecent(30);
+    const url = decodeURIComponent(f.mock.calls[0][0]);
+    expect(url).toContain('sort[0][field]=Received at');
+    expect(url).toContain('sort[0][direction]=desc');
+    expect(url).toContain('maxRecords=30');
+    expect(out).toEqual([
+      {
+        email: {
+          id: 'm1', subject: 'Quarterly review', fromName: 'Asha Rao', fromAddress: 'asha@client.com',
+          receivedAt: '2026-12-14T09:30:00.000Z', isRead: true, bodyText: 'Can we meet Friday?',
+          preview: 'Can we meet Friday?', outlookLink: 'https://outlook.office365.com/owa/?ItemID=abc',
+        },
+        suggestion: sug,
+        handled: true,
+      },
+    ]);
+  });
+
+  it('skips rows that have no subject or received time (e.g. handled-only stubs)', async () => {
+    const f = vi.fn(() => json({ records: [row('stub', { Handled: true }), stored('ok')] }));
+    const out = await createStore(cfg, asFetch(f)).listRecent(10);
+    expect(out.map((e) => e.email.id)).toEqual(['ok']);
+  });
+
+  it('keeps a row whose suggestion is corrupt, with suggestion null', async () => {
+    const f = vi.fn(() => json({ records: [stored('bad', { Priority: 'Urgent' })] }));
+    const [only] = await createStore(cfg, asFetch(f)).listRecent(10);
+    expect(only.suggestion).toBeNull();
+  });
+
+  it('drops a stored Outlook link that is not https', async () => {
+    const f = vi.fn(() => json({ records: [stored('m1', { 'Outlook link': 'javascript:alert(1)' })] }));
+    const [only] = await createStore(cfg, asFetch(f)).listRecent(10);
+    expect(only.email.outlookLink).toBeUndefined();
+  });
+
+  it('caps the limit at 100 and throws AirtableError on failure', async () => {
+    const f = vi.fn((_u: string) => json({ records: [] }));
+    await createStore(cfg, asFetch(f)).listRecent(500);
+    expect(decodeURIComponent(f.mock.calls[0][0])).toContain('maxRecords=100');
+    const bad = vi.fn(() => json({}, 429));
+    await expect(createStore(cfg, asFetch(bad)).listRecent(10)).rejects.toMatchObject({ status: 429 });
   });
 });
 

@@ -1,37 +1,30 @@
-import { getAccessToken } from '@/auth';
 import { storeFromEnv } from '@/lib/airtable';
-import { fetchRecentEmails } from '@/lib/graph';
-import { graphFailure, jsonError, logAirtable } from '@/lib/api-errors';
+import { jsonError, logAirtable } from '@/lib/api-errors';
+import { hasValidSession } from '@/lib/server-session';
 import type { Suggestion } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-export async function GET(): Promise<Response> {
-  const access = await getAccessToken();
-  if ('error' in access) return jsonError(access.error, 401);
+const LIMIT = 50;
 
-  let emails;
-  try {
-    emails = await fetchRecentEmails(access.token);
-  } catch (e) {
-    return graphFailure(e);
-  }
+export async function GET(): Promise<Response> {
+  if (!(await hasValidSession())) return jsonError('unauthenticated', 401);
 
   const store = storeFromEnv();
-  const suggestions: Record<string, Suggestion> = {};
-  const handled: string[] = [];
-  let storage: 'ok' | 'off' | 'unavailable' = store ? 'ok' : 'off';
-  if (store) {
-    try {
-      const stored = await store.getByMessageIds(emails.map((e) => e.id));
-      for (const [id, entry] of stored) {
-        if (entry.suggestion) suggestions[id] = entry.suggestion;
-        if (entry.handled) handled.push(id);
-      }
-    } catch (e) {
-      logAirtable('lookup', e);
-      storage = 'unavailable';
+  const empty = { emails: [], suggestions: {}, handled: [] as string[] };
+  if (!store) return Response.json({ ...empty, storage: 'off' });
+
+  try {
+    const items = await store.listRecent(LIMIT);
+    const suggestions: Record<string, Suggestion> = {};
+    const handled: string[] = [];
+    for (const i of items) {
+      if (i.suggestion) suggestions[i.email.id] = i.suggestion;
+      if (i.handled) handled.push(i.email.id);
     }
+    return Response.json({ emails: items.map((i) => i.email), suggestions, handled, storage: 'ok' });
+  } catch (e) {
+    logAirtable('list', e);
+    return Response.json({ ...empty, storage: 'unavailable' });
   }
-  return Response.json({ emails, suggestions, handled, storage });
 }
